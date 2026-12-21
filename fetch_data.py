@@ -1,8 +1,10 @@
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import pandas as pd
 import yfinance as yf
+
+HKT = timezone(timedelta(hours=8))
 
 THEMES = [
     {"ticker": "SMH",  "name": "半導體",         "group": "AI與科技"},
@@ -40,6 +42,9 @@ def load_flows_csv(path="flows.csv"):
     return df
 
 def main():
+    reload_date_hkt = datetime.now(HKT).strftime("%Y-%m-%d %H:%M HKT")
+    reload_date_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
     raw = yf.download(
         ALL_TICKERS,
         period="7mo",
@@ -67,17 +72,17 @@ def main():
     spy = price_df[BENCHMARK]
 
     output_themes = []
+    csv_rows = []
+
     for item in THEMES:
         tk = item["ticker"]
         if tk not in price_df.columns:
             continue
         s = price_df[tk].ffill()
         v = vol_df[tk]
-        # 相對強度 RS = ETF / SPY，以起始日標準化為 100
+
         rs_raw = (s / spy).replace([float("inf"), float("-inf")], pd.NA).ffill()
         rs_norm = (rs_raw / rs_raw.iloc[0]) * 100 if rs_raw.iloc[0] else rs_raw
-
-        # 金額成交量代理 (Dollar Volume in $M) 供未匯入真實 Net Flow 時參考熱度
         dollar_vol_m = (s * v) / 1e6
 
         def pct_change(series, n):
@@ -85,7 +90,6 @@ def main():
                 return 0.0
             return float((series.iloc[-1] / series.iloc[-1 - n] - 1) * 100)
 
-        # RS 斜率：近 5 日 RS 變化 - 近 20 日均速
         rs_5d = pct_change(rs_norm, 5)
         rs_20d = pct_change(rs_norm, 20)
         rs_42d = pct_change(rs_norm, 42)
@@ -95,7 +99,6 @@ def main():
         ret_20d = pct_change(s, 20)
         ret_42d = pct_change(s, 42)
 
-        # 預設無真實 ETF Net Flow 時填 None，若有 flows.csv 則自動代入
         net_flows = [None] * len(dates)
         flow_pct_aum = [None] * len(dates)
         latest_aum = None
@@ -113,6 +116,21 @@ def main():
                         if nf is not None and aum and aum > 0:
                             flow_pct_aum[i] = round((nf / aum) * 100, 3)
                             latest_aum = round(aum, 1)
+
+        # 寫入完整 CSV 數據列（含最新 Reload_Date）
+        for i, d in enumerate(dates):
+            csv_rows.append({
+                "Reload_Date": reload_date_hkt,
+                "Date": d,
+                "Ticker": tk,
+                "Theme": item["name"],
+                "Group": item["group"],
+                "Close": round(float(s.iloc[i]), 2) if pd.notna(s.iloc[i]) else None,
+                "RS_vs_SPY": round(float(rs_norm.iloc[i]), 2) if pd.notna(rs_norm.iloc[i]) else None,
+                "Dollar_Vol_M": round(float(dollar_vol_m.iloc[i]), 1) if pd.notna(dollar_vol_m.iloc[i]) else 0,
+                "NetFlow_M": net_flows[i],
+                "Flow_Pct_AUM": flow_pct_aum[i],
+            })
 
         output_themes.append({
             "ticker": tk,
@@ -136,15 +154,19 @@ def main():
         })
 
     payload = {
-        "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "updated_at": reload_date_hkt,
+        "updated_at_utc": reload_date_utc,
         "benchmark": BENCHMARK,
         "dates": dates,
         "themes": output_themes,
     }
 
+    # 直接覆蓋上一次嘅 data.json 同 dashboard_full_data.csv
     with open("data.json", "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False)
-    print(f"Saved data.json with {len(output_themes)} themes and {len(dates)} trading days.")
+
+    pd.DataFrame(csv_rows).to_csv("dashboard_full_data.csv", index=False, encoding="utf-8-sig")
+    print(f"Replaced data.json & dashboard_full_data.csv ({reload_date_hkt}) - {len(output_themes)} themes, {len(dates)} days.")
 
 if __name__ == "__main__":
     main()
