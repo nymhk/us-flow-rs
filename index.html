@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>美股主題賽道 RS + 資金流監控</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+    body { background: #0b0f19; color: #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang HK", sans-serif; }
+    .card { background: #131b2e; border: 1px solid #1e293b; border-radius: 12px; }
+    .btn { transition: all 0.15s; }
+    .btn-active { background: #2563eb; color: #fff; border-color: #3b82f6; }
+  </style>
+</head>
+<body class="min-h-screen p-3 md:p-6">
+  <div class="max-w-7xl mx-auto space-y-4">
+    <!-- Header -->
+    <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+      <div>
+        <h1 class="text-xl md:text-2xl font-bold text-white">美股主題賽道 · 相對強度 (RS) + 資金流</h1>
+        <p id="updatedAt" class="text-xs text-slate-400 mt-1">正在讀取 data.json…</p>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <button data-win="42" class="win-btn btn btn-active px-3 py-1.5 rounded-lg text-xs border border-slate-700 bg-slate-800">近 2 個月</button>
+        <button data-win="126" class="win-btn btn px-3 py-1.5 rounded-lg text-xs border border-slate-700 bg-slate-800">近 6 個月</button>
+        <button id="openImport" class="px-3 py-1.5 rounded-lg text-xs border border-emerald-700 bg-emerald-900/40 text-emerald-300">匯入真實資金流 CSV</button>
+      </div>
+    </div>
+
+    <!-- KPI Cards -->
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-3" id="kpiRow"></div>
+
+    <!-- Charts -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div class="card p-4">
+        <div class="flex items-center justify-between mb-2">
+          <h2 class="text-sm font-semibold text-white">RS vs SPY 四象限（動能輪動）</h2>
+          <span class="text-[11px] text-slate-400">X: 20日 RS 表現 / Y: 5日 RS 加速度</span>
+        </div>
+        <div class="h-72"><canvas id="quadChart"></canvas></div>
+      </div>
+
+      <div class="card p-4">
+        <div class="flex items-center justify-between mb-2">
+          <h2 class="text-sm font-semibold text-white">RS vs SPY 趨勢對比（前 6 強）</h2>
+          <span class="text-[11px] text-slate-400">基準日 = 100（點下方列表可加減）</span>
+        </div>
+        <div class="h-72"><canvas id="lineChart"></canvas></div>
+      </div>
+    </div>
+
+    <!-- Table -->
+    <div class="card overflow-hidden">
+      <div class="p-3 border-b border-slate-800 flex items-center justify-between">
+        <h2 class="text-sm font-semibold text-white">全 20 個主題排行榜</h2>
+        <span class="text-[11px] text-slate-400">點欄位標題排序 · 點擊列切換曲線</span>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-xs text-left">
+          <thead class="bg-slate-900/70 text-slate-400">
+            <tr>
+              <th class="p-3 cursor-pointer" data-sort="name">主題</th>
+              <th class="p-3 text-right cursor-pointer" data-sort="close">收市</th>
+              <th class="p-3 text-right cursor-pointer" data-sort="ret_20d">20日漲跌</th>
+              <th class="p-3 text-right cursor-pointer" data-sort="rs_5d">RS 5日</th>
+              <th class="p-3 text-right cursor-pointer" data-sort="rs_20d">RS 20日</th>
+              <th class="p-3 text-right cursor-pointer" data-sort="rs_accel">RS 加速度</th>
+              <th class="p-3 text-right cursor-pointer" data-sort="flow_5d">5日淨流($M)</th>
+              <th class="p-3 text-right cursor-pointer" data-sort="flow_pct_5d">Flow % AUM</th>
+              <th class="p-3 text-center">狀態</th>
+            </tr>
+          </thead>
+          <tbody id="tableBody" class="divide-y divide-slate-800/70"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- CSV Import Modal -->
+  <div id="importModal" class="hidden fixed inset-0 bg-black/70 flex items-center justify-center p-4 z-50">
+    <div class="card w-full max-w-lg p-5 space-y-3">
+      <h3 class="text-base font-bold text-white">匯入 ETF 資金流 CSV</h3>
+      <p class="text-xs text-slate-400">格式：<code class="text-emerald-300">Date,Ticker,NetFlow_M,AUM_M</code>（可從 ETF.com 複製貼上）</p>
+      <textarea id="csvInput" rows="8" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-slate-200 font-mono" placeholder="2026-12-18,SMH,215.4,24500&#10;2026-12-18,ARKG,42.1,1480"></textarea>
+      <div class="flex justify-end gap-2">
+        <button id="closeImport" class="px-3 py-1.5 rounded-lg text-xs border border-slate-700 bg-slate-800">取消</button>
+        <button id="applyImport" class="px-3 py-1.5 rounded-lg text-xs bg-emerald-600 text-white font-semibold">即時更新圖表</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const COLORS = ["#38bdf8","#34d399","#f472b6","#facc15","#a78bfa","#fb923c","#60a5fa","#4ade80","#f87171","#c084fc"];
+    let rawData = null;
+    let windowDays = 42;
+    let sortKey = "rs_20d";
+    let sortAsc = false;
+    let selectedTickers = new Set();
+    let quadChart = null, lineChart = null;
+    let customFlows = {}; // { ticker: { date: { nf, aum } } }
+
+    const fmtPct = v => (v == null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(2)}%`);
+    const fmtNum = v => (v == null ? "—" : v.toFixed(1));
+    const clsVal = v => (v == null ? "text-slate-500" : v > 0 ? "text-emerald-400" : v < 0 ? "text-rose-400" : "text-slate-300");
+
+    function computeFlowMetrics(t) {
+      const dates = rawData.dates;
+      let sum5 = 0, cnt5 = 0, pctSum5 = 0, pctCnt5 = 0;
+      const start = Math.max(0, dates.length - 5);
+      for (let i = start; i < dates.length; i++) {
+        const d = dates[i];
+        const ov = customFlows[t.ticker]?.[d];
+        const nf = ov ? ov.nf : t.net_flows_m?.[i];
+        const aum = ov ? ov.aum : t.latest_aum;
+        if (nf != null) {
+          sum5 += nf; cnt5++;
+          if (aum && aum > 0) { pctSum5 += (nf / aum) * 100; pctCnt5++; }
+        }
+      }
+      return {
+        flow_5d: cnt5 ? sum5 : null,
+        flow_pct_5d: pctCnt5 ? pctSum5 : null,
+      };
+    }
+
+    function getEnriched() {
+      return rawData.themes.map(t => ({ ...t, ...computeFlowMetrics(t) }));
+    }
+
+    function renderKPIs(items) {
+      const byRs5 = [...items].sort((a, b) => b.rs_5d - a.rs_5d);
+      const byRs20 = [...items].sort((a, b) => b.rs_20d - a.rs_20d);
+      const byAccel = [...items].sort((a, b) => b.rs_accel - a.rs_accel);
+      const weak = [...items].sort((a, b) => a.rs_5d - b.rs_5d);
+
+      const cards = [
+        { label: "5日最強 RS", t: byRs5[0], val: fmtPct(byRs5[0].rs_5d), col: "text-emerald-400" },
+        { label: "20日領跑主題", t: byRs20[0], val: fmtPct(byRs20[0].rs_20d), col: "text-sky-400" },
+        { label: "剛開始轉強 (加速)", t: byAccel[0], val: `${byAccel[0].rs_accel > 0 ? "+" : ""}${byAccel[0].rs_accel.toFixed(2)}`, col: "text-amber-400" },
+        { label: "5日最弱 RS", t: weak[0], val: fmtPct(weak[0].rs_5d), col: "text-rose-400" },
+      ];
+      document.getElementById("kpiRow").innerHTML = cards.map(c => `
+        <div class="card p-3">
+          <div class="text-[11px] text-slate-400">${c.label}</div>
+          <div class="text-sm font-bold text-white mt-1">${c.t.name} <span class="text-slate-400 font-normal">(${c.t.ticker})</span></div>
+          <div class="text-lg font-bold ${c.col}">${c.val}</div>
+        </div>
+      `).join("");
+    }
+
+    function renderCharts(items) {
+      // Quadrant
+      const qCtx = document.getElementById("quadChart").getContext("2d");
+      if (quadChart) quadChart.destroy();
+      const qData = items.map(t => ({
+        x: t.rs_20d,
+        y: t.rs_accel,
+        label: `${t.ticker}`,
+        name: t.name,
+      }));
+      quadChart = new Chart(qCtx, {
+        type: "scatter",
+        data: {
+          datasets: [{
+            label: "主題",
+            data: qData,
+            pointRadius: 6,
+            backgroundColor: qData.map(p => p.x >= 0 && p.y >= 0 ? "#34d399" : p.x < 0 && p.y >= 0 ? "#facc15" : p.x >= 0 ? "#38bdf8" : "#f87171"),
+          }]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false },
+            tooltip: { callbacks: { label: ctx => `${ctx.raw.name} (${ctx.raw.label}): RS20 ${ctx.raw.x}%, 加速 ${ctx.raw.y}` } }
+          },
+          scales: {
+            x: { title: { display: true, text: "20日 RS vs SPY (%)", color: "#94a3b8" }, grid: { color: "#1e293b" }, ticks: { color: "#94a3b8" } },
+            y: { title: { display: true, text: "5日 RS 加速度", color: "#94a3b8" }, grid: { color: "#1e293b" }, ticks: { color: "#94a3b8" } }
+          }
+        }
+      });
+
+      // Line chart
+      const start = Math.max(0, rawData.dates.length - windowDays);
+      const labels = rawData.dates.slice(start);
+      const chosen = items.filter(t => selectedTickers.has(t.ticker));
+      const datasets = chosen.map((t, i) => {
+        const sub = t.rs_series.slice(start);
+        const base = sub[0] || 100;
+        return {
+          label: `${t.name} (${t.ticker})`,
+          data: sub.map(v => v == null ? null : +((v / base) * 100).toFixed(2)),
+          borderColor: COLORS[i % COLORS.length],
+          borderWidth: 2,
+          pointRadius: 0,
+          tension: 0.2,
+        };
+      });
+
+      const lCtx = document.getElementById("lineChart").getContext("2d");
+      if (lineChart) lineChart.destroy();
+      lineChart = new Chart(lCtx, {
+        type: "line",
+        data: { labels, datasets },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          interaction: { mode: "index", intersect: false },
+          plugins: { legend: { labels: { color: "#cbd5e1", boxWidth: 10, font: { size: 11 } } } },
+          scales: {
+            x: { ticks: { color: "#94a3b8", maxTicksLimit: 7 }, grid: { color: "#1e293b" } },
+            y: { ticks: { color: "#94a3b8" }, grid: { color: "#1e293b" } }
+          }
+        }
+      });
+    }
+
+    function statusBadge(t) {
+      if (t.rs_20d > 0 && t.rs_accel > 0) return '<span class="px-2 py-0.5 rounded bg-emerald-900/60 text-emerald-300">強勢加速</span>';
+      if (t.rs_20d <= 0 && t.rs_accel > 0) return '<span class="px-2 py-0.5 rounded bg-amber-900/60 text-amber-300">疑似轉強</span>';
+      if (t.rs_20d > 0 && t.rs_accel <= 0) return '<span class="px-2 py-0.5 rounded bg-sky-900/60 text-sky-300">強勢整固</span>';
+      return '<span class="px-2 py-0.5 rounded bg-rose-900/50 text-rose-300">偏弱</span>';
+    }
+
+    function renderTable(items) {
+      const sorted = [...items].sort((a, b) => {
+        const av = a[sortKey] ?? -999999, bv = b[sortKey] ?? -999999;
+        if (typeof av === "string") return sortAsc ? av.localeCompare(bv) : bv.localeCompare(av);
+        return sortAsc ? av - bv : bv - av;
+      });
+      document.getElementById("tableBody").innerHTML = sorted.map(t => `
+        <tr class="cursor-pointer hover:bg-slate-800/50 ${selectedTickers.has(t.ticker) ? "bg-blue-950/30" : ""}" data-tk="${t.ticker}">
+          <td class="p-3 font-medium text-white">${t.name} <span class="text-slate-400 font-normal">${t.ticker}</span></td>
+          <td class="p-3 text-right">${t.close.toFixed(2)}</td>
+          <td class="p-3 text-right ${clsVal(t.ret_20d)}">${fmtPct(t.ret_20d)}</td>
+          <td class="p-3 text-right ${clsVal(t.rs_5d)}">${fmtPct(t.rs_5d)}</td>
+          <td class="p-3 text-right font-semibold ${clsVal(t.rs_20d)}">${fmtPct(t.rs_20d)}</td>
+          <td class="p-3 text-right ${clsVal(t.rs_accel)}">${t.rs_accel > 0 ? "+" : ""}${t.rs_accel.toFixed(2)}</td>
+          <td class="p-3 text-right ${clsVal(t.flow_5d)}">${fmtNum(t.flow_5d)}</td>
+          <td class="p-3 text-right ${clsVal(t.flow_pct_5d)}">${t.flow_pct_5d == null ? "—" : t.flow_pct_5d.toFixed(2) + "%"}</td>
+          <td class="p-3 text-center">${statusBadge(t)}</td>
+        </tr>
+      `).join("");
+
+      document.querySelectorAll("#tableBody tr").forEach(tr => {
+        tr.onclick = () => {
+          const tk = tr.dataset.tk;
+          if (selectedTickers.has(tk)) selectedTickers.delete(tk);
+          else selectedTickers.add(tk);
+          renderAll();
+        };
+      });
+    }
+
+    function renderAll() {
+      const items = getEnriched();
+      renderKPIs(items);
+      renderCharts(items);
+      renderTable(items);
+    }
+
+    async function init() {
+      const res = await fetch("./data.json?t=" + Date.now());
+      if (!res.ok) {
+        document.getElementById("updatedAt").textContent = "未搵到 data.json，請先去 GitHub Actions 跑一次 workflow。";
+        return;
+      }
+      rawData = await res.json();
+      document.getElementById("updatedAt").textContent = `最後更新：${rawData.updated_at} · 基準：${rawData.benchmark}`;
+      // 預設顯示 RS 20日最強前 6 名
+      const top6 = [...rawData.themes].sort((a, b) => b.rs_20d - a.rs_20d).slice(0, 6);
+      top6.forEach(t => selectedTickers.add(t.ticker));
+      renderAll();
+    }
+
+    document.querySelectorAll(".win-btn").forEach(b => {
+      b.onclick = () => {
+        document.querySelectorAll(".win-btn").forEach(x => x.classList.remove("btn-active"));
+        b.classList.add("btn-active");
+        windowDays = parseInt(b.dataset.win, 10);
+        renderAll();
+      };
+    });
+
+    document.querySelectorAll("th[data-sort]").forEach(th => {
+      th.onclick = () => {
+        const k = th.dataset.sort;
+        if (sortKey === k) sortAsc = !sortAsc;
+        else { sortKey = k; sortAsc = false; }
+        renderAll();
+      };
+    });
+
+    document.getElementById("openImport").onclick = () => document.getElementById("importModal").classList.remove("hidden");
+    document.getElementById("closeImport").onclick = () => document.getElementById("importModal").classList.add("hidden");
+    document.getElementById("applyImport").onclick = () => {
+      const lines = document.getElementById("csvInput").value.trim().split(/\r?\n/);
+      lines.forEach(line => {
+        const parts = line.split(",").map(s => s.trim());
+        if (parts.length < 3 || parts[0].toLowerCase() === "date") return;
+        const [d, tk, nf, aum] = parts;
+        const T = tk.toUpperCase();
+        if (!customFlows[T]) customFlows[T] = {};
+        customFlows[T][d] = { nf: parseFloat(nf), aum: aum ? parseFloat(aum) : null };
+      });
+      document.getElementById("importModal").classList.add("hidden");
+      renderAll();
+    };
+
+    init();
+  </script>
+</body>
+</html>
