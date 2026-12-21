@@ -2,7 +2,6 @@ name: Update US Flow & RS Data
 
 on:
   schedule:
-    # 香港時間星期二至星期六 06:00 (即美股收市後，對應 UTC 22:00)
     - cron: "0 22 * * 1-5"
   workflow_dispatch:
 
@@ -27,10 +26,38 @@ jobs:
       - name: Fetch latest data
         run: python fetch_data.py
 
-      - name: Commit and push data.json
+      - name: Commit and push data files (replace previous)
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data.json
-          git diff --staged --quiet || git commit -m "chore: auto-update data.json"
+          git add data.json dashboard_full_data.csv
+          git diff --staged --quiet || git commit -m "chore: replace data.json & dashboard_full_data.csv"
           git push
+
+      - name: Email latest dashboard CSV to Gmail
+        if: env.GMAIL_USER != '' && env.GMAIL_APP_PASSWORD != ''
+        env:
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+        run: |
+          python - << 'EOF'
+          import os, smtplib, json
+          from email.message import EmailMessage
+
+          with open("data.json", "r", encoding="utf-8") as f:
+              updated_at = json.load(f).get("updated_at", "unknown")
+
+          msg = EmailMessage()
+          msg["Subject"] = f"[美股主題 RS+Flow] 最新完整數據 ({updated_at})"
+          msg["From"] = os.environ["GMAIL_USER"]
+          msg["To"] = os.environ["GMAIL_USER"]
+          msg.set_content(f"附件係最新完整 Dashboard 數據（已覆蓋 GitHub 上一個版本）。\nReload Date: {updated_at}")
+
+          with open("dashboard_full_data.csv", "rb") as f:
+              msg.add_attachment(f.read(), maintype="text", subtype="csv", filename="dashboard_full_data.csv")
+
+          with smtplib.SMTP_SSL("smtp.gmail.com", 465) as s:
+              s.login(os.environ["GMAIL_USER"], os.environ["GMAIL_APP_PASSWORD"])
+              s.send_message(msg)
+          print("Sent email successfully.")
+          EOF
